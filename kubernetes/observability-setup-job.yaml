@@ -1,0 +1,87 @@
+# observability-setup-job.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: opensearch-sre-setup-script
+data:
+  setup.sh: |
+    #!/bin/sh
+    set -euo pipefail
+
+    OPENSEARCH_USER="admin"
+    OPENSEARCH_PASSWORD="YOURPASSWORD" # <<< USE THE SAME PASSWORD
+    DASHBOARDS_URL="http://my-dashboards-opensearch-dashboards.default.svc.cluster.local:5601"
+    OPENSEARCH_URL="https://opensearch-cluster-master.default.svc.cluster.local:9200"
+
+    echo "Waiting for OpenSearch Dashboards to be available..."
+    until curl -s -u "$OPENSEARCH_USER:$OPENSEARCH_PASSWORD" -k "$DASHBOARDS_URL/api/status" | grep -q "available"; do
+      sleep 5
+    done
+    echo "OpenSearch Dashboards is available."
+
+    echo "Creating ISM policy: nginx_retention..."
+    curl -X PUT "$OPENSEARCH_URL/_plugins/_ism/policies/nginx_retention" \
+      -u "$OPENSEARCH_USER:$OPENSEARCH_PASSWORD" -k -H "Content-Type: application/json" \
+      -d '{
+            "policy": {
+              "description": "Delete logs after 7 days",
+              "default_state": "hot",
+              "states": [
+                {
+                  "name": "hot",
+                  "actions": [],
+                  "transitions": [
+                    {
+                      "state_name": "delete",
+                      "conditions": { "min_index_age": "7d" }
+                    }
+                  ]
+                },
+                {
+                  "name": "delete",
+                  "actions": [ { "delete": {} } ],
+                  "transitions": []
+                }
+              ],
+              "ism_template": [
+                {
+                  "index_patterns": ["nginx-logs-*"],
+                  "priority": 100
+                }
+              ]
+            }
+          }'
+    echo "ISM policy created."
+
+    echo "Creating OpenSearch Dashboards Index Pattern: nginx-logs-pattern..."
+    curl -X POST "$DASHBOARDS_URL/api/saved_objects/index-pattern/nginx-logs-pattern" \
+      -u "$OPENSEARCH_USER:$OPENSEARCH_PASSWORD" -H "osd-xsrf: true" -H "Content-Type: application/json" \
+      -d '{
+            "attributes": {
+              "title": "nginx-logs-*",
+              "timeFieldName": "@timestamp"
+            }
+          }'
+    echo "Index pattern created."
+
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: opensearch-observability-setup
+spec:
+  template:
+    spec:
+      containers:
+      - name: setup-runner
+        image: curlimages/curl:latest # A lightweight image with curl and bash
+        command: ["sh", "/scripts/setup.sh"]
+        volumeMounts:
+        - name: setup-script
+          mountPath: /scripts
+      volumes:
+      - name: setup-script
+        configMap:
+          name: opensearch-sre-setup-script
+          defaultMode: 0744 # Make the script executable
+      restartPolicy: OnFailure

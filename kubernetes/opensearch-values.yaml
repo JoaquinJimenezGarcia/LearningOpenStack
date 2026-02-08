@@ -1,0 +1,7 @@
+# opensearch-values.yaml
+singleNode: true
+persistence:
+  enabled: false # For a lab, we'll keep it stateless. Set to true for production with PVs.
+extraEnvs:
+  - name: OPENSEARCH_INITIAL_ADMIN_PASSWORD
+    value: YOURPASSWORD # <<< CHANGE THIS TO A STRONG PASSWORD
